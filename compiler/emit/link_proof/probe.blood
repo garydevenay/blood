@@ -453,9 +453,10 @@ priv fn lp_hash_darwin_tools(
                 tool_name, path_env, "", [], .Posix,
             ) is .Some(found) {
                 if !(lp_classify_darwin_candidate(found) is .Exec) { return false }
-                let .Some(canon_path) = (try std.os.physical_path(found)).ok() else {
-                    return false
-                }
+                // Not `std.os.physical_path`: `/usr/bin/ld` is a hard link to the same file as `git`
+                // and the other `xcrun` shims, and `F_GETPATH` can answer with any of their names.
+                let resolved = provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(found)).ok() }
+                let .Some(canon_path) = resolved else { return false }
                 .Some(canon_path)
             } else {
                 .None
