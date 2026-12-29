@@ -1312,6 +1312,9 @@ priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContra
         .Some(dev_lock(held) ?? return selection_decline_published("image lock", strict)?)
     } else { .None }
     defer { dev_unlock(move fd) }
+    if stream is .Some && package.native_pin is .Some(pin) && !dev_native_pin_holds(pin) {
+        return selection_decline_published("native link inputs changed before image selection", strict)?
+    }
     let cache_decline = package.native_pin is .None
         && package.dependencies.len() == 0u64 && package.args.len() == 0u64
     if stream is .Some(held) && !blood.drive_core.env_is_one("BLOOD_DEV_FRESH") {
@@ -1323,7 +1326,16 @@ priv fn dev_image_for(mut cs: blood.query.QuerySession, move contract: DevContra
                 mut cs, contract, b.link.units, sources, held, path, start, strict,
             )?
         }
-        if hit is .Some(published) { return .Some(published) }
+        if hit is .Some(published) {
+            if package.native_pin is .Some(pin) && !dev_native_pin_holds(pin) {
+                return selection_decline_published("native link inputs changed during image reuse", strict)?
+            }
+            let verified = published.primary_digest is .Some(_) && published.companions.len() > 0
+            if package.native_pin is .None || verified { return .Some(published) }
+            // Build cold: declining would keep the bad image or runtime and miss on every later run,
+            // while `selection_cold` provisions a runtime whose receipt is missing or wrong again.
+            let _ = dev_patch_miss("unverified native test image or runtime")
+        }
         if cache_decline {
             let cached = match contract.selection {
                 .Single(_) => selection_cached_decline(
@@ -1368,7 +1380,7 @@ pub fn dev_selection_image(mut cs: blood.query.QuerySession, product: blood_core
     let start = std.rt.monotonic_ns()
     let strict = dev_strict(opts.strict)
     let .Some(backend) = dev_image_backend(purpose, link.request.target, opts, strict)? else { return .None }
-    let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true)
+    let stream = dev_stream_for(product, purpose, opts, identity.emitter, identity.image, path, true, package)
     let contract = dev_image_contract(cs, .Single(product), backend, purpose, opts, identity, selection_provider(link))
     dev_image_for(mut cs, move contract, link.units, stream, opts, path, sources, move package, start, strict)?
 }
@@ -1383,7 +1395,7 @@ pub fn dev_selection_batch_image(mut cs: blood.query.QuerySession, move batch: b
         let start = std.rt.monotonic_ns()
         let strict = dev_strict(opts.strict)
         let .Some(backend) = dev_image_backend(purpose, batch.link.request.target, opts, strict)? else { return .None }
-        let stream = dev_stream_for(DevBatchStreamKey { domain: "b2.query.test-cohort-stream.v1", products: batch.products.clone() }, purpose, opts, identity.emitter, identity.image, path, false)
+        let stream = dev_stream_for(DevBatchStreamKey { domain: "b2.query.test-cohort-stream.v1", products: batch.products.clone() }, purpose, opts, identity.emitter, identity.image, path, false, package)
         let provider = selection_provider(batch.link)
         let contract = dev_image_contract(cs, .Batch(batch), backend, purpose, opts, identity, provider)
         let empty_rows: Vec<blood.query.DevRow> = []

@@ -48,8 +48,10 @@ priv fn dev_gaps(plan: DevUnits) -> str {
 /// Intentionally keeps no cross-invocation `ProbeStat` sidecar memo for objects:
 /// warm provider hits pay one canonical `prove_native_inputs` read, inspect, and
 /// hash pass (with in-call path deduplication), and cold misses pay a second pass
-/// after linking via `dev_native_pin_holds` before publishing. Packages without
-/// native inputs return early with no disk reads.
+/// after linking via `dev_native_pin_holds` before publishing. A `.Test` image with
+/// a `DevStream` pays one more pass under the stream lock, and another before a
+/// reused image is returned. Packages without native inputs return early with no
+/// disk reads.
 pub fn dev_package(mut disk: blood.drive_core.Disk, opts: ConductBuildOptions, purpose: blood.drive_core.EmitPurpose) -> DevPackage needs { std.os.Libc } fails { EmitFault } {
     if !dev_has_native(opts) || dev_backend_for(opts) is .X64 { return DevPackage {} }
     dev_native_inputs(mut disk, opts, purpose, dev_provider_cc(opts.cc_path, opts.target)?)?

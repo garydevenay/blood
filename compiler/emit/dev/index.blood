@@ -3,7 +3,7 @@
 /// are all prerequisites of the receipt, never answers in their own right.
 namespace blood.emit;
 
-priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v10"
+priv const DEV_INDEX_SCHEMA: str = "b2.arm64.image.v11"
 /// The development image's own digest domain for its static link table
 /// (`.meta` file), so the dev stream shares no identity with V1 link receipts.
 pub const DEV_STATIC_DOMAIN: str = "b2.dev.static.v1"
@@ -200,10 +200,14 @@ priv fn dev_ensure_stream_root(objs_dir: str, arch_leaf: str) -> Option<str> nee
     provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(root)).ok() }
 }
 
-priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, emitter: compiler.UnitEmitterId, stages: S, output: str, allow_standalone: bool) -> Option<DevStream> needs { std.os.Libc } {
-    // Mutable package inputs require the native planner. Keep these builds
-    // eligible for direct emission but never skip its input validation.
-    if opts.objs_dir == "" || dev_has_native(opts) { return .None }
+priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.drive_core.EmitPurpose, opts: ConductBuildOptions, emitter: compiler.UnitEmitterId, stages: S, output: str, allow_standalone: bool, package: DevPackage = DevPackage {}) -> Option<DevStream> needs { std.os.Libc } {
+    if opts.objs_dir == "" || !package.proved { return .None }
+    let native: Option<blood.Hash> = if dev_has_native(opts) {
+        if !(purpose is .Test) || !(compiler.target_from_triple(opts.target) is .Some(.Aarch64MacOs)) { return .None }
+        let .Some(pin) = package.native_pin else { return .None }
+        if !pin.disk_is_system { return .None }
+        .Some(pin.digest)
+    } else { .None }
     let x64 = compiler.target_from_triple(opts.target) is .Some(.X86_64Linux)
     let arch_leaf = if x64 { DEV_X64_LEAF } else { DEV_ARM64_LEAF }
     let dir = dev_ensure_stream_root(opts.objs_dir, arch_leaf) ?? return .None
@@ -261,6 +265,7 @@ priv fn dev_stream_for<R: bind.Pack, S: bind.Pack>(roots: R, purpose: blood.driv
     // the fast path. The resolved clang itself is sealed at provisioning.
     let selected: Option<ToolGeneration> = try { .Some(tool_generation(std.os.lstat("/var/db/xcode_select_link")?)) } catch { std.os.Errno { .. } => Option<ToolGeneration>.None }
     bind.Pack.pack(selected, mut req.items)
+    bind.Pack.pack(native, mut req.items)
     .Some(DevStream { base, testing, path, request: blood.digest(DEV_INDEX_SCHEMA, req.view_of()) })
 }
 
