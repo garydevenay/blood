@@ -1434,6 +1434,12 @@ test "dev_package fingerprints repeated and large native objects, invalidates in
         assert pkg1.proved && pkg1.args == paths && pkg1.dependencies.len() > 0u64
         assert dev_package(mut disk, opts, .Test)?.dependencies == pkg1.dependencies
         assert !(std.sys.Fs.exists("$objs_dir/derived") ?? false)
+        let emitter = compiler.unit_emitter_id(blood.Hash.def(ed_hash(9791)), "")?
+        let roots = di_hash(100)
+        let stages = di_hash(101)
+        assert dev_stream_for(roots, .Dev, opts, emitter, stages, "$root/app", true, pkg1) is .None
+        assert dev_stream_for(roots, .Test, opts, emitter, stages, "", false) is .None
+        let stream = dev_stream_for(roots, .Test, opts, emitter, stages, "", false, pkg1) ?? return assert false
 
         // Repeated path occurrences remain distinct from a single occurrence.
         let single_opts = ConductBuildOptions {
@@ -1471,6 +1477,8 @@ test "dev_package fingerprints repeated and large native objects, invalidates in
         assert !dev_native_pin_holds(pin1)
         let pkg_v2 = dev_package(mut disk, opts, .Test)?
         assert pkg_v2.proved && pkg_v2.args == paths && pkg_v2.dependencies != pkg1.dependencies
+        let updated = dev_stream_for(roots, .Test, opts, emitter, stages, "", false, pkg_v2) ?? return assert false
+        assert updated.base == stream.base && updated.request != stream.request
 
         // Mutating the tail byte of a 300 KiB object invalidates the digest.
         big_tag[299_999u64] = big_tag[299_999u64] ^ 1u8
@@ -2807,10 +2815,10 @@ test "selected_stamp matches dev_source_stamp_view via borrowed source view" {
     assert got_missing == dev_source_stamp_view(row_missing.stamp, row_missing.process, true, true, false, .None) && got_missing != got_a
 }
 
-test "dev_index v10: hot roundtrip preserves inlined_deps and dev_hot_patch refuses changes without touching disk" {
-    assert DEV_INDEX_SCHEMA == "b2.arm64.image.v10"
+test "dev_index v11: hot roundtrip preserves inlined_deps and dev_hot_patch refuses changes without touching disk" {
+    assert DEV_INDEX_SCHEMA == "b2.arm64.image.v11"
     provide { std.os.Libc, std.sys.Host } {
-        let root = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-v10-deps")?
+        let root = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-v11-deps")?
         defer { std.sys.Fs.remove_tree(root) ?? () }
         let s = dx_stream(root)
         let (idx, img_prov) = dx_snapshot(root)
@@ -2902,9 +2910,9 @@ test "dev_index v10: hot roundtrip preserves inlined_deps and dev_hot_patch refu
     }
 }
 
-test "dev_index v10 arm64: dev_hot_patch keeps 56-byte tail when inlined_deps unchanged and refuses changes" {
+test "dev_index v11 arm64: dev_hot_patch keeps 56-byte tail when inlined_deps unchanged and refuses changes" {
     provide { std.os.Libc, std.sys.Host } {
-        let root = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-v10-arm64")?
+        let root = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-v11-arm64")?
         defer { std.sys.Fs.remove_tree(root) ?? () }
         let s = dx_stream(root)
         let tool = dx_write_tool(root, [1u8])?

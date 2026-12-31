@@ -1624,6 +1624,46 @@ test "lp_hash_darwin_tools credits DEVELOPER_DIR when driver sibling already has
     }
 }
 
+test "darwin linker identity keeps the looked-up name while another hard link to it is in use" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.os.Libc, std.sys.Host } {
+        let raw_dir = lpt_scratch()?
+        defer { std.os.remove_all(raw_dir) ?? () }
+        let dir = std.sys.Fs.resolve(raw_dir)?
+        for sub in ["cache", "driver", "dev/usr/bin", "shims"] { std.os.mkdir_all("$dir/$sub")? }
+        for tool in ["driver/clang", "driver/ld", "dev/usr/bin/ld", "shims/ld"] {
+            lpt_write("$dir/$tool", "#!/bin/sh\n# $tool\n")?
+            lpt_chmod("$dir/$tool", 0o755)?
+        }
+        let ld = "$dir/shims/ld"
+        let alias = "$dir/shims/git"
+        std.os.link(ld, alias)?
+
+        let saved_names: Vec<str> = ["DEVELOPER_DIR", "PATH"]
+        let saved_env = dx_save_env(saved_names)
+        defer { dx_restore_env(saved_names, saved_env) }
+        blood.drive_core.host_setenv("DEVELOPER_DIR", "$dir/dev")
+        blood.drive_core.host_setenv("PATH", "$dir/shims")
+
+        // Keep looking the other name up, as a running `git` does to `/usr/bin/ld`. The loop is
+        // bounded, so it ends by itself if this test dies before the kill.
+        let busy = "(i=0; while [ $$i -lt 5000000 ] && [ -e \"$$0\" ]; do i=$$((i+1)); done) >/dev/null 2>&1 & echo $$!"
+        let cmd = std.sys.command("/bin/sh")
+        cmd.args = ["-c", busy, alias]
+        let started = std.sys.Process.run_status(cmd)?
+        assert started.status == .Code(0)
+        let pid = std.text.parse_u64(started.stdout.trim())?
+        defer { std.sys.Process.kill(pid, 9) ?? () }
+
+        for _ in 0u64..1000u64 {
+            let proof = lpt_darwin_tools_field("$dir/cache", "$dir/driver/clang", "ld")? ?? return assert false
+            assert proof.contains("darwin-ld-path:hit:$ld:")
+            let (resolved, _) = dev_arm64_probe_ld_candidate("$dir/cache", ld, "hard-link-ld")? ?? return assert false
+            assert resolved == ld
+        }
+    }
+}
+
 test "lp_hash_darwin_tools checks execute bits, PATH shadows, and Xcode ld wrapper" {
     if std.os.target() is .Windows | .Wasm { return }
     provide { std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {

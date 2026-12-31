@@ -292,8 +292,9 @@ priv fn dev_arm64_prefix_is_dir(
 }
 
 /// Identify one optional `COMPILER_PATH` or `GCC_EXEC_PREFIX` `ld` candidate via
-/// [[lp_classify_darwin_candidate]], [[std.os.physical_path]], and [[tool_content]]
-/// (trusted-toolchain contract). Returns `None` when genuinely absent or a non-empty,
+/// [[lp_classify_darwin_candidate]], [[std.sys.Fs.resolve]] (not `F_GETPATH`, which can name
+/// another hard link to the same file), and [[tool_content]] (trusted-toolchain contract).
+/// Returns `None` when genuinely absent or a non-empty,
 /// non-executable regular file (skipped by driver lookup), and fails closed on `stat` errors,
 /// empty or non-regular entries,
 /// dangling symlinks, non-UTF-8 or unresolvable symlink targets, or unreadable executables (kept
@@ -309,7 +310,8 @@ priv fn dev_arm64_probe_ld_candidate(
         .Invalid => fail blood.dev.BackendFault.Io("invalid linker candidate: $candidate")
         .Exec => ()
     }
-    let .Some(resolved) = (try std.os.physical_path(candidate)).ok() else {
+    let canon = provide { std.sys.SystemFs } { (try std.sys.Fs.resolve(candidate)).ok() }
+    let .Some(resolved) = canon else {
         fail blood.dev.BackendFault.Io("cannot canonicalize linker candidate: $candidate")
     }
     let .Some(digest) = tool_content(cache_dir, resolved, lane) else {

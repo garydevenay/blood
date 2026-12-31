@@ -96,6 +96,83 @@ test "blood test compiles and links a package's ffi C, reuses its tbin, and reli
     }
 }
 
+test "arm64 reuses native singleton and cohort images but executes tests and relinks after a header edit" {
+    if !std.os.macos() || (provide { std.sys.SystemEnv } { std.os.host_arch() }) != .Some(.Aarch64) { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        let saved = bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_FRESH", "BLOOD_DEV_STATS", "BLOOD_DEV_CAPTURE_PID", "BLOOD_TEST_COHORT", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved); lc_restore(quiet) }
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "arm64")
+        blood.drive_core.host_setenv("BLOOD_DEV_CAPTURE_PID", "${std.os.current_pid()}")
+        blood.drive_core.host_setenv("BLOOD_DEV_FRESH", "0")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        let disk = blood.drive_core.system_disk()
+        let (dir, repo) = ffi_fixture("ffi-image", FFI_PACKAGE, FFI_SOURCE)?
+        defer { std.os.remove_all(dir) ?? () }
+        b2b_put(repo, "native/answer.c", "#include \"answer.h\"\nint ffi_answer(void) { return ANSWER; }\n")
+        b2b_put(repo, "native/answer.h", "#define ANSWER 42\n")
+        for (cohort, count) in [("0", 1u64), ("1", 2u64)] {
+            blood.drive_core.host_setenv("BLOOD_TEST_COHORT", cohort)
+            if count == 2 {
+                b2b_put(repo, "src/app.blood", "$FFI_SOURCE\ntest \"second\" { let n = provide { FfiAns } { FfiAns.ffi_answer() }; want(n > 0) }\n")
+            }
+            let db = "$dir/db-$cohort"
+            blood.drive_core.host_setenv("BLOOD_DEV_STATS", "$dir/cold-$cohort")
+            let first = ffi_run(mut disk, db, repo, TestRequest {})?
+            assert first.ok && first.executed == count
+            let cold = std.sys.Fs.read_text("$dir/cold-$cohort")?
+            assert cold.contains("backend=arm64 mode=cold") && cold.contains("indexed=true")
+            blood.drive_core.host_setenv("BLOOD_DEV_STATS", "$dir/warm-$cohort")
+            let again = ffi_run(mut disk, db, repo, TestRequest {})?
+            assert again.ok && again.executed == count && again.cached == 0
+            let warm = std.sys.Fs.read_text("$dir/warm-$cohort")?
+            assert warm.contains("backend=arm64 mode=warm") && warm.contains("functions=0 ")
+            b2b_put(repo, "native/answer.h", "#define ANSWER 41\n")
+            let edited = ffi_run(mut disk, db, repo, TestRequest {})?
+            assert !edited.ok && edited.executed == count && edited.failed == 1 && edited.refused == 0
+            b2b_put(repo, "native/answer.h", "#define ANSWER 42\n")
+        }
+    }
+}
+
+test "arm64 rebuilds a native test image once when its provider receipt is missing or corrupt, then reuses it" {
+    if !std.os.macos() || (provide { std.sys.SystemEnv } { std.os.host_arch() }) != .Some(.Aarch64) { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let quiet = lc_quiet()
+        let saved = bp_save_env(["BLOOD_DEV_BACKEND", "BLOOD_DEV_FRESH", "BLOOD_DEV_STATS", "BLOOD_DEV_STRICT", "BLOOD_DEV_CAPTURE_PID", "BLOOD_TEST_COHORT", "BLOOD_NO_VERDICT_CACHE"])
+        defer { bp_restore_env(saved); lc_restore(quiet) }
+        blood.drive_core.host_setenv("BLOOD_DEV_BACKEND", "arm64")
+        blood.drive_core.host_setenv("BLOOD_DEV_CAPTURE_PID", "${std.os.current_pid()}")
+        blood.drive_core.host_setenv("BLOOD_DEV_FRESH", "0")
+        blood.drive_core.host_setenv("BLOOD_DEV_STRICT", "1")
+        blood.drive_core.host_setenv("BLOOD_NO_VERDICT_CACHE", "1")
+        blood.drive_core.host_setenv("BLOOD_TEST_COHORT", "0")
+        let disk = blood.drive_core.system_disk()
+        let (dir, repo) = ffi_fixture("ffi-receipt", FFI_PACKAGE, FFI_SOURCE)?
+        defer { std.os.remove_all(dir) ?? () }
+        let db = "$dir/db"
+        let stats = "$dir/stats"
+        blood.drive_core.host_setenv("BLOOD_DEV_STATS", stats)
+        assert ffi_run(mut disk, db, repo, TestRequest {})?.ok
+        let providers = "$db/k2-objects/dev-provider"
+        for damage in ["missing", "corrupt"] {
+            let damaged: u64 = 0
+            for entry in std.sys.Fs.list(providers)? {
+                let receipt = "$providers/${entry.name}/receipt"
+                if !(std.sys.Fs.exists(receipt) ?? false) { continue }
+                if damage == "missing" { std.sys.Fs.remove(receipt)? } else { std.sys.Fs.write(receipt, std.bytes.of_str("junk"))? }
+                damaged += 1
+            }
+            assert damaged == 1
+            for mode in ["cold", "warm"] {
+                let run = ffi_run(mut disk, db, repo, TestRequest {})?
+                assert run.ok && run.executed == 1 && run.cached == 0
+                assert std.sys.Fs.read_text(stats)?.contains("backend=arm64 mode=$mode")
+            }
+        }
+    }
+}
+
 test "a test calling package C is host-effectful, so a .c edit never replays its plain pass" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let quiet = lc_quiet()
